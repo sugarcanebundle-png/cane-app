@@ -288,7 +288,7 @@ async function load(){
   sel('plot1',P.map(x=>`<option value="${x.id}">${esc(x.name)} · ฿${fmt(x.rate)}/มัด</option>`).join(''));
   showBal();
   $('debts').innerHTML=W.filter(x=>x.balance<0).sort((a,b)=>a.balance-b.balance).map(x=>`<div class="row"><span>${esc(x.name)}</span><b class="neg">฿${fmt(-x.balance)}</b></div>`).join('')||'<p class="mut">ไม่มีคนติดลบ</p>';
-  $('wlist').innerHTML=W.map(x=>`<div class="row"><span>${esc(x.worker_code)} ${esc(x.name)}<br><span class="mut">${x.user_id?'✓ ผูก LINE แล้ว':'• ยังไม่ผูก LINE'} · ค่ามัด ฿${fmt(x.total_earned)} · เบิก ฿${fmt(x.total_withdrawn)}</span></span>
+  $('wlist').innerHTML=W.map(x=>`<div class="row"><span>${esc(x.worker_code)} ${esc(x.name)}<br><span class="mut">${x.user_id?'✓ ผูก LINE แล้ว':'• ยังไม่ผูก LINE'}${x.total_qty!==undefined?` · ${n0(x.total_qty)} มัด`:''} · ค่ามัด ฿${fmt(x.total_earned)} · เบิก ฿${fmt(x.total_withdrawn)}</span></span>
     <span class="acts"><b class="${x.balance<0?'neg':'pos'}">฿${fmt(x.balance)}</b>
     ${x.user_id?`<button class="sm alt" onclick="unlinkW('${x.worker_id}')">เลิกผูก</button>`:`<button class="sm gold" onclick="linkW('${x.worker_id}')">ผูก</button>`}<button class="sm alt" onclick="adjW('${x.worker_id}')">ปรับ</button><button class="sm" onclick="settleW('${x.worker_id}')">จ่าย</button></span></div>`).join('')||'<p class="mut">ยังไม่มีคนงาน</p>';
   $('plist').innerHTML=P.map(x=>`<div class="row" onclick="editP('${x.id}')"><span>${esc(x.name)}<br><span class="mut">${esc(x.cane_type||'')}</span></span><b>฿${fmt(x.rate)}/มัด</b></div>`).join('')||'<p class="mut">ยังไม่มีแปลง</p>';

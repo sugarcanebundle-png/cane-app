@@ -37,6 +37,11 @@ nav button.on{color:var(--cane);background:rgba(95,150,110,.16);background:color
 #dlg>div{background:var(--card);width:100%;max-width:640px;border-radius:22px 22px 0 0;padding:20px 18px 28px}
 .btns{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:16px}
 .pdfbtn{display:block;text-align:center;margin-top:12px;padding:14px;border-radius:12px;background:var(--gold);color:#1c2a1d;font-weight:700;text-decoration:none}
+.nrow{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid var(--soft)}
+.nrow:last-child{border:0}.nrow.dim{opacity:.45}
+.sw{flex:0 0 auto;width:54px;height:32px;border-radius:16px;padding:0;background:var(--soft);position:relative;transition:background .15s}
+.sw::after{content:"";position:absolute;top:3px;left:3px;width:26px;height:26px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:transform .15s}
+.sw.on{background:var(--cane)}.sw.on::after{transform:translateX(22px)}
 #toast{position:fixed;left:14px;right:14px;bottom:100px;background:var(--ink);color:var(--bg);padding:13px;border-radius:14px;display:none;text-align:center;z-index:9;box-shadow:var(--sh)}
 </style>
 </head>
@@ -98,6 +103,10 @@ nav button.on{color:var(--cane);background:rgba(95,150,110,.16);background:color
 </section>
 
 <section id="t-settings">
+ <div class="card"><b>การแจ้งเตือน LINE</b>
+  <p class="mut">เปิด/ปิดได้ทันที มีผลกับข้อความถัดไป (ข้อความที่ส่งแล้วไม่ถูกเรียกคืน)</p>
+  <div id="notiList"><p class="mut">กำลังโหลด…</p></div>
+ </div>
  <div class="card" style="border-color:#b3402a">
   <b class="neg">รีเซ็ตข้อมูล (ลบแล้วกู้คืนไม่ได้)</b>
   <p class="mut">ใช้ตอนทดสอบระบบ ก่อนเริ่มใช้งานจริง ควรล็อกปุ่มนี้ด้วย SQL (ดูท้ายไฟล์ 02_reset.sql)</p>
@@ -154,7 +163,7 @@ async function login(){
   return true;
 }
 
-Object.assign(ERR,{paid_cash:'รายการนี้รับเงินสดไปแล้ว กดเลิกรับเงินก่อนจึงจะยกเลิกมัดได้',already_paid:'รายการนี้รับเงินสดไปแล้ว',not_paid:'รายการนี้ยังไม่ได้รับเงินสด',voided:'รายการนี้ถูกยกเลิกแล้ว',user_not_found:'ไม่พบรหัสผู้ใช้นี้ ตรวจว่าคัดลอกครบ',already_linked:'บัญชีนี้ผูกกับคนงานคนอื่นอยู่แล้ว',worker_not_found:'ไม่พบคนงาน',plot_not_found:'ไม่พบแปลง',reset_disabled:'ปุ่มรีเซ็ตถูกล็อกไว้แล้ว',confirm_required:'ต้องพิมพ์ RESET ให้ถูกต้อง'});
+Object.assign(ERR,{bad_key:'ตั้งค่านี้ไม่รองรับ',paid_cash:'รายการนี้รับเงินสดไปแล้ว กดเลิกรับเงินก่อนจึงจะยกเลิกมัดได้',already_paid:'รายการนี้รับเงินสดไปแล้ว',not_paid:'รายการนี้ยังไม่ได้รับเงินสด',voided:'รายการนี้ถูกยกเลิกแล้ว',user_not_found:'ไม่พบรหัสผู้ใช้นี้ ตรวจว่าคัดลอกครบ',already_linked:'บัญชีนี้ผูกกับคนงานคนอื่นอยู่แล้ว',worker_not_found:'ไม่พบคนงาน',plot_not_found:'ไม่พบแปลง',reset_disabled:'ปุ่มรีเซ็ตถูกล็อกไว้แล้ว',confirm_required:'ต้องพิมพ์ RESET ให้ถูกต้อง'});
 async function resetData(scope){
   const what=scope==='all'?'ข้อมูลทั้งหมด รวมคนงานและแปลง':'มัดและประวัติเงินทั้งหมด';
   const v=await ask({title:'รีเซ็ตข้อมูล',msg:`จะลบ${what} ลบแล้วกู้คืนไม่ได้ พิมพ์ RESET (ตัวพิมพ์ใหญ่) เพื่อยืนยัน`,fields:[{label:'พิมพ์ RESET'}],ok:'ลบ',danger:1});
@@ -164,6 +173,7 @@ async function resetData(scope){
 }
 const TABS=[['tally','จดมัด'],['cash','เบิกเงิน'],['workers','คนงาน'],['plots','แปลง'],['report','รายงาน'],['settings','ตั้งค่า']];
 function tab(k){TABS.forEach(([id])=>{$('t-'+id).classList.toggle('on',id===k)});[...$('nav').children].forEach((b,i)=>b.classList.toggle('on',TABS[i][0]===k))}
+const _tab0=tab;tab=function(k){_tab0(k);if(k==='settings')loadNotify()};
 /* ===== ส่งออกรายงานเป็น PDF ===== */
 const say=(m,b)=>typeof toast==='function'?toast(m,b):alert(m);
 const dTH=s=>{const [y,m,d]=s.split('-');return `${d}/${m}/${+y+543}`};
@@ -350,6 +360,28 @@ async function undoPay(id){
   const v=await ask({title:'เลิกรับเงินสด',msg:`${l.workers?.name} · ${l.work_date} · ฿${fmt(l.amount)} (ยอดจะกลับมาเป็นของคนงาน)`,fields:[{label:'เหตุผล'}],ok:'เลิกรับเงิน',danger:1});
   if(!v)return;if(!v[0].trim())return toast('ต้องใส่เหตุผล',1);
   await rpc('undo_cash_pay',{p_log:id,p_reason:v[0].trim()});toast('เลิกรับเงินสดแล้ว');load()}
+let NS=null;
+const NOTI=[['notify_all','แจ้งเตือนทั้งหมด','ปิดอันนี้ = ไม่ส่งข้อความ LINE ใดๆ เลย (ประหยัดโควตา OA)'],
+ ['notify_worker_earn','แจ้งคนงานเมื่อจดมัด','ส่งการ์ดยอดทุกครั้งที่จด (กินโควตามากที่สุด)'],
+ ['notify_worker_withdraw','แจ้งคนงานเมื่อเบิกเงิน',''],
+ ['notify_worker_settle','แจ้งคนงานเมื่อจ่ายปิดงวด',''],
+ ['notify_admin_digest','สรุปรายวันถึงแอดมิน','ส่งตามเวลาที่ตั้งไว้ (ปกติ 21:00) เมื่อมียอดหรือมีคนติดลบ']];
+function renderNotify(){
+  const allOn=NS.notify_all!=='off';
+  $('notiList').innerHTML=NOTI.map(([k,t,d],i)=>`<div class="nrow${i&&!allOn?' dim':''}"><span>${esc(t)}${d?`<br><span class="mut">${esc(d)}</span>`:''}</span><button class="sw${NS[k]==='off'?'':' on'}" aria-label="${esc(t)}" onclick="toggleNotify('${k}')"></button></div>`).join('');
+}
+async function loadNotify(){
+  const {data,error}=await sb.rpc('get_notify_settings');
+  if(error){$('notiList').innerHTML='<p class="mut">ยังใช้ไม่ได้ ต้องรัน 08_notify_settings.sql ใน Supabase ก่อน</p>';return}
+  NS=data||{};renderNotify();
+}
+async function toggleNotify(k){
+  if(!NS)return;
+  const on=NS[k]==='off';                       // สถานะใหม่ = กลับด้านจากปัจจุบัน
+  await rpc('set_notify_setting',{p_key:k,p_on:on});
+  NS[k]=on?'on':'off';renderNotify();
+  toast(NOTI.find(x=>x[0]===k)[1]+(on?': เปิดแล้ว':': ปิดแล้ว'));
+}
 async function voidL(id){const v=await ask({title:'ยกเลิกรายการมัด',fields:[{label:'เหตุผลที่ยกเลิก'}],ok:'ยกเลิกรายการ',danger:1});if(!v)return;if(!v[0].trim())return toast('ต้องใส่เหตุผล',1);await rpc('void_bundle',{p_log:id,p_reason:v[0].trim()});toast('ยกเลิกแล้ว');load()}
 async function linkW(id){const v=await ask({title:'ผูกบัญชี LINE',msg:'วางรหัส User UID ที่คนงานส่งมา',fields:[{label:'User UID',ph:'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx'}],ok:'ผูก'});if(!v||!v[0].trim())return;await rpc('link_worker',{p_worker:id,p_user:v[0].trim()});toast('ผูกบัญชีแล้ว');load()}
 async function unlinkW(id){const w=W.find(x=>x.worker_id===id);const v=await ask({title:'เลิกผูก LINE',msg:`เลิกผูกบัญชี LINE ของ ${w.name}? (ข้อมูลเงินไม่หาย ผูกใหม่ได้)`,ok:'เลิกผูก',danger:1});if(!v)return;await rpc('link_worker',{p_worker:id,p_user:null});toast('เลิกผูกแล้ว');load()}

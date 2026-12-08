@@ -44,7 +44,7 @@ const sb=supabase.createClient(CONFIG.SUPABASE_URL,CONFIG.SUPABASE_ANON_KEY);
 const $=id=>document.getElementById(id);
 const fmt=n=>Number(n||0).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const LABEL={earn:'ค่ามัด',withdraw:'เบิกเงิน',void:'ยกเลิกรายการ',adjust:'ปรับยอด',settle:'จ่ายปิดงวด'};
+const LABEL={earn:'ค่ามัด',withdraw:'เบิกเงิน',void:'ยกเลิกรายการ',adjust:'ปรับยอด',settle:'จ่ายปิดงวด',cash_in:'รับเงินสดคืน',cash_pay:'รับเงินสด',cash_pay_void:'เลิกรับเงินสด'};
 
 async function login(){
   await liff.init({liffId:CONFIG.LIFF_ID});
@@ -66,42 +66,51 @@ const fm=v=>Number(v).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFra
 const thDay=t=>new Date(Date.parse(t)+7*3600e3).toISOString().slice(0,10);
 async function pagedAll(q){let all=[],off=0;for(;;){const {data,error}=await q(off,off+999);if(error)throw error;all=all.concat(data);if(data.length<1000)break;off+=1000}return all}
 async function fetchRows(wid,from,to){
-  const all=await pagedAll((a,b)=>sb.from('bundle_logs').select('work_date,qty,rate,amount,plots(name)').eq('worker_id',wid).eq('voided',false).gte('work_date',from).lte('work_date',to).order('work_date').order('created_at').range(a,b));
+  const q=cols=>pagedAll((a,b)=>sb.from('bundle_logs').select(cols).eq('worker_id',wid).eq('voided',false).gte('work_date',from).lte('work_date',to).order('work_date').order('created_at').range(a,b));
+  let all;try{all=await q('work_date,qty,rate,amount,cash_paid_at,plots(name)')}catch(e){all=await q('work_date,qty,rate,amount,plots(name)')}   // ยังไม่ได้รัน 07 = ไม่มีคอลัมน์รับเงินสด
   const m=new Map();   // รวมรายการวันเดียวกัน แปลงเดียวกัน เรทเดียวกัน
   for(const r of all){const p=r.plots?.name||'-',k=r.work_date+'|'+p+'|'+r.rate;
-    const e=m.get(k)||{date:r.work_date,plot:p,rate:Number(r.rate),qty:0,amount:0};e.qty+=r.qty;e.amount+=Number(r.amount);m.set(k,e)}
+    const e=m.get(k)||{date:r.work_date,plot:p,rate:Number(r.rate),qty:0,amount:0,cash:0};e.qty+=r.qty;e.amount+=Number(r.amount);if(r.cash_paid_at)e.cash+=Number(r.amount);m.set(k,e)}
   return [...m.values()];
 }
 async function fetchWithdrawals(wid,from,to){
-  const all=await pagedAll((a,b)=>sb.from('wallet_ledger').select('created_at,amount,note').eq('worker_id',wid).eq('entry_type','withdraw').gte('created_at',from+'T00:00:00+07:00').lte('created_at',to+'T23:59:59.999+07:00').order('created_at').range(a,b));
-  return all.map(r=>({date:thDay(r.created_at),note:r.note||'-',amount:-Number(r.amount)}));
+  const all=await pagedAll((a,b)=>sb.from('wallet_ledger').select('created_at,amount,note,entry_type').eq('worker_id',wid).in('entry_type',['withdraw','cash_pay','cash_pay_void','settle']).gte('created_at',from+'T00:00:00+07:00').lte('created_at',to+'T23:59:59.999+07:00').order('created_at').range(a,b));
+  return all.map(r=>({kind:r.entry_type,date:thDay(r.created_at),note:r.note||'-',amount:-Number(r.amount)}));
 }
 async function fetchBalance(wid){const {data,error}=await sb.from('worker_balances').select('balance').eq('worker_id',wid).maybeSingle();if(error)throw error;return Number(data?.balance||0)}
 async function makePdf(o){
-  const PW=1240,PH=1754,M=60,RH=56,LIM=PH-110,F='"Noto Sans Thai","Sarabun","Tahoma",sans-serif';   // A4 ที่ 150 dpi
-  const EC=[{k:'date',t:'วันที่',w:190,a:'left'},{k:'plot',t:'แปลง',w:360,a:'left'},{k:'qty',t:'จำนวนมัด',w:180,a:'right'},{k:'rate',t:'ราคา/มัด',w:180,a:'right'},{k:'amount',t:'รายได้ (บาท)',w:210,a:'right'}];
+  const PW=1240,PH=1754,M=60,RH=50,LIM=PH-90,F='"Noto Sans Thai","Sarabun","Tahoma",sans-serif';   // A4 ที่ 150 dpi
+  const EC=[{k:'date',t:'วันที่',w:170,a:'left'},{k:'plot',t:'แปลง',w:330,a:'left'},{k:'qty',t:'จำนวนมัด',w:140,a:'right'},{k:'rate',t:'ราคา/มัด',w:140,a:'right'},{k:'amount',t:'รายได้ (บาท)',w:180,a:'right'},{k:'cash',t:'รับเงินสด',w:160,a:'right'}];
   const WC=[{k:'date',t:'วันที่',w:190,a:'left'},{k:'note',t:'หมายเหตุ',w:540,a:'left'},{k:'amount',t:'จำนวนเงิน (บาท)',w:390,a:'right'}];
   const COLS={E:EC,W:WC};
-  const tq=o.rows.reduce((a,r)=>a+r.qty,0),ta=o.rows.reduce((a,r)=>a+r.amount,0),tw=o.wd.reduce((a,r)=>a+r.amount,0),net=ta-tw;
+  const tq=o.rows.reduce((a,r)=>a+r.qty,0),tcr=o.rows.reduce((a,r)=>a+(r.cash||0),0),ta=o.rows.reduce((a,r)=>a+r.amount,0),tw=o.wd.reduce((a,r)=>a+r.amount,0),tc=o.ci.reduce((a,r)=>a+r.amount,0),net=ta-tw-tc;
   const L=[];
-  L.push({kind:'title',h:70,keep:2,text:'รายการมัดที่ตัด'});
+  L.push({kind:'title',h:60,keep:2,text:'รายการมัดที่ตัด'});
   if(o.rows.length){
     L.push({kind:'th',tbl:'E',h:RH});
-    o.rows.forEach((r,i)=>L.push({kind:'row',tbl:'E',h:RH,alt:i%2,v:{date:dTH(r.date),plot:r.plot,qty:n0(r.qty),rate:fm(r.rate),amount:fm(r.amount)}}));
-    L.push({kind:'sum',tbl:'E',h:RH,v:{date:'รวมทั้งหมด',plot:'',qty:n0(tq),rate:'',amount:fm(ta)}});     // แถวสรุปยอด
+    o.rows.forEach((r,i)=>L.push({kind:'row',tbl:'E',h:RH,alt:i%2,v:{date:dTH(r.date),plot:r.plot,qty:n0(r.qty),rate:fm(r.rate),amount:fm(r.amount),cash:r.cash>0?fm(r.cash):'-'}}));
+    L.push({kind:'sum',tbl:'E',h:RH,v:{date:'รวมทั้งหมด',plot:'',qty:n0(tq),rate:'',amount:fm(ta),cash:fm(tcr)}});     // แถวสรุปยอด
   }else L.push({kind:'note',h:RH,text:'ไม่มีรายการมัดในช่วงนี้'});
-  L.push({kind:'gap',h:36});
-  L.push({kind:'title',h:70,keep:2,text:'รายการเบิกเงิน'});
+  L.push({kind:'gap',h:24});
+  L.push({kind:'title',h:60,keep:2,text:'รายการเบิกเงิน'});
   if(o.wd.length){
     L.push({kind:'th',tbl:'W',h:RH});
     o.wd.forEach((r,i)=>L.push({kind:'row',tbl:'W',h:RH,alt:i%2,v:{date:dTH(r.date),note:r.note,amount:fm(r.amount)}}));
     L.push({kind:'sum',tbl:'W',h:RH,v:{date:'รวมเบิก',note:'',amount:fm(tw)}});
   }else L.push({kind:'note',h:RH,text:'ไม่มีการเบิกเงินในช่วงนี้'});
-  L.push({kind:'gap',h:36});
-  L.push({kind:'title',h:70,keep:5,text:'สรุปยอด'});
+  L.push({kind:'gap',h:24});
+  L.push({kind:'title',h:60,keep:2,text:'รายการรับเงินสด'});
+  if(o.ci.length){
+    L.push({kind:'th',tbl:'W',h:RH});
+    o.ci.forEach((r,i)=>L.push({kind:'row',tbl:'W',h:RH,alt:i%2,v:{date:dTH(r.date),note:r.note,amount:fm(r.amount)}}));
+    L.push({kind:'sum',tbl:'W',h:RH,v:{date:'รวมรับเงินสด',note:'',amount:fm(tc)}});
+  }else L.push({kind:'note',h:RH,text:'ไม่มีการรับเงินสดในช่วงนี้'});
+  L.push({kind:'gap',h:24});
+  L.push({kind:'title',h:60,keep:6,text:'สรุปยอด'});
   L.push({kind:'kv',h:RH,label:'รายได้รวม (ช่วงนี้)',value:fm(ta)});
   L.push({kind:'kv',h:RH,label:'เบิกเงิน (ช่วงนี้)',value:tw?'-'+fm(tw):fm(0)});
-  L.push({kind:'kv',h:RH,label:'คงเหลือช่วงนี้ (รายได้ - เบิก)',value:fm(net),bold:1,neg:net<0});
+  L.push({kind:'kv',h:RH,label:'รับเงินสด (ช่วงนี้)',value:tc?fm(-tc):fm(0)});
+  L.push({kind:'kv',h:RH,label:'คงเหลือช่วงนี้ (รายได้ - เบิก - รับเงินสด)',value:fm(net),bold:1,neg:net<0});
   L.push({kind:'kv',h:RH,label:o.balance<0?'ยอดค้างคืนสะสม ณ วันที่ออกรายงาน':'ยอดคงเหลือสะสม ณ วันที่ออกรายงาน',value:fm(o.balance),bold:1,neg:o.balance<0,hi:1});
   L.push({kind:'note',h:RH,small:1,text:'ยอดสะสมรวมทุกช่วงเวลา รวมการปรับยอดและจ่ายปิดงวด ถ้าติดลบ = เบิกเกินค่ามัดที่ตัดได้'});
   // แบ่งหน้า
@@ -129,9 +138,9 @@ async function makePdf(o){
       g.fillText(`ออกรายงานเมื่อ: ${dTH(new Date(Date.now()+7*3600e3).toISOString().slice(0,10))}`,M,260);
     }
     cmds.forEach(it=>{const y=it.y;
-      if(it.kind==='title'){g.textAlign='left';g.fillStyle='#2f5d3a';g.font=`700 32px ${F}`;g.fillText(it.text,M,y+30);g.fillRect(M,y+56,PW-2*M,3);return}
+      if(it.kind==='title'){g.textAlign='left';g.fillStyle='#2f5d3a';g.font=`700 32px ${F}`;g.fillText(it.text,M,y+27);g.fillRect(M,y+50,PW-2*M,3);return}
       if(it.kind==='note'){g.textAlign='left';g.fillStyle='#777';g.font=`400 ${it.small?22:26}px ${F}`;g.fillText(it.text,M+16,y+RH/2);return}
-      if(it.kind==='th'){g.fillStyle='#2f5d3a';g.fillRect(M,y,PW-2*M,RH);g.fillStyle='#fff';g.font=`700 26px ${F}`;
+      if(it.kind==='th'){g.fillStyle='#2f5d3a';g.fillRect(M,y,PW-2*M,RH);g.fillStyle='#fff';g.font=`700 24px ${F}`;
         let x=M;COLS[it.tbl].forEach(cl=>{g.textAlign=cl.a;g.fillText(cl.t,cl.a==='left'?x+16:x+cl.w-16,y+RH/2);x+=cl.w});return}
       if(it.kind==='kv'){g.fillStyle=it.hi?'#f3e3b0':'#f6f3e6';g.fillRect(M,y,PW-2*M,RH);
         g.fillStyle='#1c2a1d';g.font=`${it.bold?700:400} 28px ${F}`;g.textAlign='left';g.fillText(it.label,M+16,y+RH/2);
@@ -158,16 +167,17 @@ async function exportPdf({wid,name,code,from,to}){
   if(!from||!to||from>to)return say('ช่วงวันที่ไม่ถูกต้อง',1);
   const btn=$('exp'),out=$('pdfOut'),old=btn.textContent;btn.disabled=true;btn.textContent='กำลังสร้าง PDF…';out.innerHTML='';
   try{
-    const [rows,wd,balance]=await Promise.all([fetchRows(wid,from,to),fetchWithdrawals(wid,from,to),fetchBalance(wid)]);
-    if(!rows.length&&!wd.length)return say('ไม่มีข้อมูลในช่วงวันที่นี้',1);
-    const blob=await makePdf({name,code,from,to,rows,wd,balance});
+    const [rows,cash,balance]=await Promise.all([fetchRows(wid,from,to),fetchWithdrawals(wid,from,to),fetchBalance(wid)]);
+    const wd=cash.filter(x=>x.kind==='withdraw'),ci=cash.filter(x=>x.kind!=='withdraw');
+    if(!rows.length&&!cash.length)return say('ไม่มีข้อมูลในช่วงวันที่นี้',1);
+    const blob=await makePdf({name,code,from,to,rows,wd,ci,balance});
     const {data:{user}}=await sb.auth.getUser();
     const path=`${user.id}/report-${code}.pdf`;
     const up=await sb.storage.from('reports').upload(path,blob,{contentType:'application/pdf',upsert:true});
     if(up.error)throw up.error;
     const sg=await sb.storage.from('reports').createSignedUrl(path,900,{download:`report-${code}-${from}_${to}.pdf`});
     if(sg.error)throw sg.error;
-    out.innerHTML=`<a class="pdfbtn" href="${sg.data.signedUrl}" target="_blank" onclick="return openPdf(this.href)">📄 เปิดไฟล์ PDF (มัด ${rows.length} รายการ, เบิก ${wd.length} รายการ)</a><div class="mut" style="margin-top:6px">ลิงก์ใช้ได้ 15 นาที แตะแล้วจะเปิดในเบราว์เซอร์เพื่อดาวน์โหลดหรือแชร์</div>`;
+    out.innerHTML=`<a class="pdfbtn" href="${sg.data.signedUrl}" target="_blank" onclick="return openPdf(this.href)">📄 เปิดไฟล์ PDF (มัด ${rows.length} รายการ, เบิก ${wd.length} รายการ${ci.length?`, รับเงินสด ${ci.length} รายการ`:''})</a><div class="mut" style="margin-top:6px">ลิงก์ใช้ได้ 15 นาที แตะแล้วจะเปิดในเบราว์เซอร์เพื่อดาวน์โหลดหรือแชร์</div>`;
   }catch(e){say('สร้าง PDF ไม่สำเร็จ: '+(e.message||e),1)}
   finally{btn.disabled=false;btn.textContent=old}
 }
@@ -195,12 +205,12 @@ async function main(){
     <div class="stats"><div><div class="mut">จำนวนมัดสะสม</div><b>${n0(totalQty)}</b> มัด</div>
     <div><div class="mut">ค่ามัดสะสม</div>฿${fmt(me.total_earned)}</div>
     <div><div class="mut">เบิกไปแล้ว</div>฿${fmt(me.total_withdrawn)}</div>
-    <div><div class="mut">มัดวันนี้</div><b>${n0(tq)}</b> มัด</div></div></div>
+    <div><div class="mut">มัดวันนี้</div><b>${n0(tq)}</b> มัด</div></div>${me.total_cash_paid>0?`<div class="mut" style="margin-top:10px">รับเงินสดไปแล้ว ฿${fmt(me.total_cash_paid)}</div>`:''}</div>
   <div class="card"><b>QR ประจำตัว</b><div class="mut">โชว์ให้หัวหน้าสแกนตอนจดมัดหรือเบิกเงิน</div><div id="qr" style="background:#fff;padding:12px;border-radius:10px;display:inline-block;margin-top:8px"></div><div class="mut">${esc(me.worker_code)}</div></div>
   <div class="card"><b>ส่งออกรายงานเป็น PDF</b><div class="mut">ตารางมัดที่ตัด รายการเบิกเงิน และยอดคงเหลือ</div>
     <label>ตั้งแต่วันที่</label><input type="date" id="d1"><label>ถึงวันที่</label><input type="date" id="d2">
     <button id="exp" style="width:100%;margin-top:14px">สร้าง PDF</button><div id="pdfOut"></div></div>
-  <div class="card"><b>มัดที่จด</b>${(logs||[]).map(l=>`<div class="row"><span>${l.work_date} · ${esc(l.plots?.name)}<br><span class="mut">${l.qty} มัด x ${fmt(l.rate)}${l.voided?' · ยกเลิก: '+esc(l.void_reason):''}</span></span><span class="${l.voided?'mut':'pos'}" style="${l.voided?'text-decoration:line-through':''}">฿${fmt(l.amount)}</span></div>`).join('')||'<p class="mut">ยังไม่มีรายการ</p>'}</div>
+  <div class="card"><b>มัดที่จด</b>${(logs||[]).map(l=>`<div class="row"><span>${l.work_date} · ${esc(l.plots?.name)}<br><span class="mut">${l.qty} มัด x ${fmt(l.rate)}${l.cash_paid_at?' · ✓ รับเงินสดแล้ว':''}${l.voided?' · ยกเลิก: '+esc(l.void_reason):''}</span></span><span class="${l.voided?'mut':'pos'}" style="${l.voided?'text-decoration:line-through':''}">฿${fmt(l.amount)}</span></div>`).join('')||'<p class="mut">ยังไม่มีรายการ</p>'}</div>
   <div class="card"><b>เงินเข้า-ออก</b>${(led||[]).map(e=>`<div class="row"><span>${LABEL[e.entry_type]}<br><span class="mut">${new Date(e.created_at).toLocaleString('th-TH')}${e.note?' · '+esc(e.note):''}</span></span><span class="${e.amount<0?'neg':'pos'}">${e.amount<0?'-':'+'}฿${fmt(Math.abs(e.amount))}</span></div>`).join('')||'<p class="mut">ยังไม่มีรายการ</p>'}</div>`;
 }
 const _main=main;

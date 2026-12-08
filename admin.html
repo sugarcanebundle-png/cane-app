@@ -182,50 +182,51 @@ const fm=v=>Number(v).toLocaleString('th-TH',{minimumFractionDigits:2,maximumFra
 const thDay=t=>new Date(Date.parse(t)+7*3600e3).toISOString().slice(0,10);
 async function pagedAll(q){let all=[],off=0;for(;;){const {data,error}=await q(off,off+999);if(error)throw error;all=all.concat(data);if(data.length<1000)break;off+=1000}return all}
 async function fetchRows(wid,from,to){
-  const all=await pagedAll((a,b)=>sb.from('bundle_logs').select('work_date,qty,rate,amount,plots(name)').eq('worker_id',wid).eq('voided',false).gte('work_date',from).lte('work_date',to).order('work_date').order('created_at').range(a,b));
+  const q=cols=>pagedAll((a,b)=>sb.from('bundle_logs').select(cols).eq('worker_id',wid).eq('voided',false).gte('work_date',from).lte('work_date',to).order('work_date').order('created_at').range(a,b));
+  let all;try{all=await q('work_date,qty,rate,amount,cash_paid_at,plots(name)')}catch(e){all=await q('work_date,qty,rate,amount,plots(name)')}   // ยังไม่ได้รัน 07 = ไม่มีคอลัมน์รับเงินสด
   const m=new Map();   // รวมรายการวันเดียวกัน แปลงเดียวกัน เรทเดียวกัน
   for(const r of all){const p=r.plots?.name||'-',k=r.work_date+'|'+p+'|'+r.rate;
-    const e=m.get(k)||{date:r.work_date,plot:p,rate:Number(r.rate),qty:0,amount:0};e.qty+=r.qty;e.amount+=Number(r.amount);m.set(k,e)}
+    const e=m.get(k)||{date:r.work_date,plot:p,rate:Number(r.rate),qty:0,amount:0,cash:0};e.qty+=r.qty;e.amount+=Number(r.amount);if(r.cash_paid_at)e.cash+=Number(r.amount);m.set(k,e)}
   return [...m.values()];
 }
 async function fetchWithdrawals(wid,from,to){
-  const all=await pagedAll((a,b)=>sb.from('wallet_ledger').select('created_at,amount,note,entry_type').eq('worker_id',wid).in('entry_type',['withdraw','cash_pay','cash_pay_void']).gte('created_at',from+'T00:00:00+07:00').lte('created_at',to+'T23:59:59.999+07:00').order('created_at').range(a,b));
+  const all=await pagedAll((a,b)=>sb.from('wallet_ledger').select('created_at,amount,note,entry_type').eq('worker_id',wid).in('entry_type',['withdraw','cash_pay','cash_pay_void','settle']).gte('created_at',from+'T00:00:00+07:00').lte('created_at',to+'T23:59:59.999+07:00').order('created_at').range(a,b));
   return all.map(r=>({kind:r.entry_type,date:thDay(r.created_at),note:r.note||'-',amount:-Number(r.amount)}));
 }
 async function fetchBalance(wid){const {data,error}=await sb.from('worker_balances').select('balance').eq('worker_id',wid).maybeSingle();if(error)throw error;return Number(data?.balance||0)}
 async function makePdf(o){
-  const PW=1240,PH=1754,M=60,RH=56,LIM=PH-110,F='"Noto Sans Thai","Sarabun","Tahoma",sans-serif';   // A4 ที่ 150 dpi
-  const EC=[{k:'date',t:'วันที่',w:190,a:'left'},{k:'plot',t:'แปลง',w:360,a:'left'},{k:'qty',t:'จำนวนมัด',w:180,a:'right'},{k:'rate',t:'ราคา/มัด',w:180,a:'right'},{k:'amount',t:'รายได้ (บาท)',w:210,a:'right'}];
+  const PW=1240,PH=1754,M=60,RH=50,LIM=PH-90,F='"Noto Sans Thai","Sarabun","Tahoma",sans-serif';   // A4 ที่ 150 dpi
+  const EC=[{k:'date',t:'วันที่',w:170,a:'left'},{k:'plot',t:'แปลง',w:330,a:'left'},{k:'qty',t:'จำนวนมัด',w:140,a:'right'},{k:'rate',t:'ราคา/มัด',w:140,a:'right'},{k:'amount',t:'รายได้ (บาท)',w:180,a:'right'},{k:'cash',t:'รับเงินสด',w:160,a:'right'}];
   const WC=[{k:'date',t:'วันที่',w:190,a:'left'},{k:'note',t:'หมายเหตุ',w:540,a:'left'},{k:'amount',t:'จำนวนเงิน (บาท)',w:390,a:'right'}];
   const COLS={E:EC,W:WC};
-  const tq=o.rows.reduce((a,r)=>a+r.qty,0),ta=o.rows.reduce((a,r)=>a+r.amount,0),tw=o.wd.reduce((a,r)=>a+r.amount,0),tc=o.ci.reduce((a,r)=>a+r.amount,0),net=ta-tw-tc;
+  const tq=o.rows.reduce((a,r)=>a+r.qty,0),tcr=o.rows.reduce((a,r)=>a+(r.cash||0),0),ta=o.rows.reduce((a,r)=>a+r.amount,0),tw=o.wd.reduce((a,r)=>a+r.amount,0),tc=o.ci.reduce((a,r)=>a+r.amount,0),net=ta-tw-tc;
   const L=[];
-  L.push({kind:'title',h:70,keep:2,text:'รายการมัดที่ตัด'});
+  L.push({kind:'title',h:60,keep:2,text:'รายการมัดที่ตัด'});
   if(o.rows.length){
     L.push({kind:'th',tbl:'E',h:RH});
-    o.rows.forEach((r,i)=>L.push({kind:'row',tbl:'E',h:RH,alt:i%2,v:{date:dTH(r.date),plot:r.plot,qty:n0(r.qty),rate:fm(r.rate),amount:fm(r.amount)}}));
-    L.push({kind:'sum',tbl:'E',h:RH,v:{date:'รวมทั้งหมด',plot:'',qty:n0(tq),rate:'',amount:fm(ta)}});     // แถวสรุปยอด
+    o.rows.forEach((r,i)=>L.push({kind:'row',tbl:'E',h:RH,alt:i%2,v:{date:dTH(r.date),plot:r.plot,qty:n0(r.qty),rate:fm(r.rate),amount:fm(r.amount),cash:r.cash>0?fm(r.cash):'-'}}));
+    L.push({kind:'sum',tbl:'E',h:RH,v:{date:'รวมทั้งหมด',plot:'',qty:n0(tq),rate:'',amount:fm(ta),cash:fm(tcr)}});     // แถวสรุปยอด
   }else L.push({kind:'note',h:RH,text:'ไม่มีรายการมัดในช่วงนี้'});
-  L.push({kind:'gap',h:36});
-  L.push({kind:'title',h:70,keep:2,text:'รายการเบิกเงิน'});
+  L.push({kind:'gap',h:24});
+  L.push({kind:'title',h:60,keep:2,text:'รายการเบิกเงิน'});
   if(o.wd.length){
     L.push({kind:'th',tbl:'W',h:RH});
     o.wd.forEach((r,i)=>L.push({kind:'row',tbl:'W',h:RH,alt:i%2,v:{date:dTH(r.date),note:r.note,amount:fm(r.amount)}}));
     L.push({kind:'sum',tbl:'W',h:RH,v:{date:'รวมเบิก',note:'',amount:fm(tw)}});
   }else L.push({kind:'note',h:RH,text:'ไม่มีการเบิกเงินในช่วงนี้'});
+  L.push({kind:'gap',h:24});
+  L.push({kind:'title',h:60,keep:2,text:'รายการรับเงินสด'});
   if(o.ci.length){
-    L.push({kind:'gap',h:36});
-    L.push({kind:'title',h:70,keep:2,text:'รายการรับเงินสด'});
     L.push({kind:'th',tbl:'W',h:RH});
     o.ci.forEach((r,i)=>L.push({kind:'row',tbl:'W',h:RH,alt:i%2,v:{date:dTH(r.date),note:r.note,amount:fm(r.amount)}}));
     L.push({kind:'sum',tbl:'W',h:RH,v:{date:'รวมรับเงินสด',note:'',amount:fm(tc)}});
-  }
-  L.push({kind:'gap',h:36});
-  L.push({kind:'title',h:70,keep:o.ci.length?6:5,text:'สรุปยอด'});
+  }else L.push({kind:'note',h:RH,text:'ไม่มีการรับเงินสดในช่วงนี้'});
+  L.push({kind:'gap',h:24});
+  L.push({kind:'title',h:60,keep:6,text:'สรุปยอด'});
   L.push({kind:'kv',h:RH,label:'รายได้รวม (ช่วงนี้)',value:fm(ta)});
   L.push({kind:'kv',h:RH,label:'เบิกเงิน (ช่วงนี้)',value:tw?'-'+fm(tw):fm(0)});
-  if(o.ci.length)L.push({kind:'kv',h:RH,label:'รับเงินสด (ช่วงนี้)',value:fm(-tc)});
-  L.push({kind:'kv',h:RH,label:o.ci.length?'คงเหลือช่วงนี้ (รายได้ - เบิก - รับเงินสด)':'คงเหลือช่วงนี้ (รายได้ - เบิก)',value:fm(net),bold:1,neg:net<0});
+  L.push({kind:'kv',h:RH,label:'รับเงินสด (ช่วงนี้)',value:tc?fm(-tc):fm(0)});
+  L.push({kind:'kv',h:RH,label:'คงเหลือช่วงนี้ (รายได้ - เบิก - รับเงินสด)',value:fm(net),bold:1,neg:net<0});
   L.push({kind:'kv',h:RH,label:o.balance<0?'ยอดค้างคืนสะสม ณ วันที่ออกรายงาน':'ยอดคงเหลือสะสม ณ วันที่ออกรายงาน',value:fm(o.balance),bold:1,neg:o.balance<0,hi:1});
   L.push({kind:'note',h:RH,small:1,text:'ยอดสะสมรวมทุกช่วงเวลา รวมการปรับยอดและจ่ายปิดงวด ถ้าติดลบ = เบิกเกินค่ามัดที่ตัดได้'});
   // แบ่งหน้า
@@ -253,9 +254,9 @@ async function makePdf(o){
       g.fillText(`ออกรายงานเมื่อ: ${dTH(new Date(Date.now()+7*3600e3).toISOString().slice(0,10))}`,M,260);
     }
     cmds.forEach(it=>{const y=it.y;
-      if(it.kind==='title'){g.textAlign='left';g.fillStyle='#2f5d3a';g.font=`700 32px ${F}`;g.fillText(it.text,M,y+30);g.fillRect(M,y+56,PW-2*M,3);return}
+      if(it.kind==='title'){g.textAlign='left';g.fillStyle='#2f5d3a';g.font=`700 32px ${F}`;g.fillText(it.text,M,y+27);g.fillRect(M,y+50,PW-2*M,3);return}
       if(it.kind==='note'){g.textAlign='left';g.fillStyle='#777';g.font=`400 ${it.small?22:26}px ${F}`;g.fillText(it.text,M+16,y+RH/2);return}
-      if(it.kind==='th'){g.fillStyle='#2f5d3a';g.fillRect(M,y,PW-2*M,RH);g.fillStyle='#fff';g.font=`700 26px ${F}`;
+      if(it.kind==='th'){g.fillStyle='#2f5d3a';g.fillRect(M,y,PW-2*M,RH);g.fillStyle='#fff';g.font=`700 24px ${F}`;
         let x=M;COLS[it.tbl].forEach(cl=>{g.textAlign=cl.a;g.fillText(cl.t,cl.a==='left'?x+16:x+cl.w-16,y+RH/2);x+=cl.w});return}
       if(it.kind==='kv'){g.fillStyle=it.hi?'#f3e3b0':'#f6f3e6';g.fillRect(M,y,PW-2*M,RH);
         g.fillStyle='#1c2a1d';g.font=`${it.bold?700:400} 28px ${F}`;g.textAlign='left';g.fillText(it.label,M+16,y+RH/2);
